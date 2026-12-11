@@ -33,16 +33,16 @@ type Router struct {
 // NewRouter wires the router and installs a default health check that
 // treats "remote reachable" as the precondition for a remote write.
 func NewRouter(local, remote Store, queue Enqueuer, policy Policy, health func(context.Context) (bool, error)) *Router {
-	r := &Router{
+	router := &Router{
 		local:       local,
 		remote:      remote,
 		queue:       queue,
 		policy:      policy,
 		healthCheck: health}
-	if r.healthCheck == nil {
-		r.healthCheck = func(context.Context) (bool, error) { return true, nil }
+	if router.healthCheck == nil {
+		router.healthCheck = func(context.Context) (bool, error) { return true, nil }
 	}
-	return r
+	return router
 }
 
 func (router *Router) Save(ctx context.Context, record Record, meta Meta) error {

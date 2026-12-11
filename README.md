@@ -1,14 +1,24 @@
 # Civic Compliance Proof of Concept
 Architectural proof and foundation for a CRDT-based synchronizing personal data system with a central authoritative merge point that remains in compliance with local municipal rules.
 
-### How to Start the Server
-Run the following from the terminal in the root directory:
-`go run ./web` 
-
 ## Features
 - API built using Go Language
 - Conflict-free Replicated Data Type foundation for synchronizing data with a central authority
 - Local-first model encrypts sensitive fields before sending them to a central authority
+
+## Documentation
+### How to Start the Server
+Run the following from the terminal in the root directory:
+`go run ./web` 
+
+### Endpoints
+> GET    /residents              --> `main.listResidentsJSON`
+
+> GET    /residents/:id          --> `main.getResidentJSON`
+
+> POST   /sync/resident/:id        --> `main.pushHandler`
+
+> GET    /sync/resident/:id        --> `main.pullHandler`
 
 ## Umoja (Unity)
 

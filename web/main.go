@@ -12,6 +12,7 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	router := newRouter(*crdtsync.New(local))
+	router := newRouter(crdtsync.New(local))
+	defer local.Close()
 	router.Run("localhost:8080")
 }

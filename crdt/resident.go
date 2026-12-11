@@ -7,6 +7,22 @@ type ResidentDoc struct {
 	doc *automerge.Doc
 }
 
+func (resident *ResidentDoc) Set(field string, value any) error {
+	if err := resident.doc.RootMap().Set(field, value); err != nil {
+		return err
+	}
+	resident.doc.Commit("set " + field)
+	return nil
+}
+
+func (resident *ResidentDoc) Fork() (*ResidentDoc, error) {
+	forked, err := resident.doc.Fork()
+	if err != nil {
+		return nil, err
+	}
+	return &ResidentDoc{doc: forked}, nil
+}
+
 func NewResidentDoc(id, name, address string, registeredVoter bool) (*ResidentDoc, error) {
 	doc := automerge.New()
 	if err := doc.RootMap().Set("id", id); err != nil {
@@ -33,21 +49,54 @@ func LoadResidentDoc(payload []byte) (*ResidentDoc, error) {
 	return &ResidentDoc{doc: doc}, nil
 }
 
-func (r *ResidentDoc) Bytes() []byte { return r.doc.Save() }
+func (resident *ResidentDoc) Bytes() []byte { return resident.doc.Save() }
 
-func (r *ResidentDoc) Merge(other []byte) error {
+func (resident *ResidentDoc) Merge(other []byte) error {
 	otherDoc, err := automerge.Load(other)
 	if err != nil {
 		return err
 	}
-	_, err = r.doc.Merge(otherDoc)
+	_, err = resident.doc.Merge(otherDoc)
 	return err
 }
 
-func (r *ResidentDoc) Get(field string) (any, error) {
-	val, err := r.doc.RootMap().Get(field)
+func (resident *ResidentDoc) Get(field string) (any, error) {
+	val, err := resident.doc.RootMap().Get(field)
 	if err != nil {
 		return nil, err
 	}
-	return val, nil
+	return unwrap(val)
+}
+
+// AsMap returns the document's fields as a JSON-marshalable map.
+func (resident *ResidentDoc) AsMap() (map[string]any, error) {
+	keys := []string{"id", "name", "address", "registeredVoter"}
+	out := make(map[string]any, len(keys))
+	for _, key := range keys {
+		v, err := resident.Get(key)
+		if err != nil {
+			return nil, err
+		}
+		out[key] = v
+	}
+	return out, nil
+}
+
+func unwrap(value *automerge.Value) (any, error) {
+	switch value.Kind() {
+	case automerge.KindStr:
+		return automerge.As[string](value)
+	case automerge.KindBool:
+		return automerge.As[bool](value)
+	case automerge.KindInt64:
+		return automerge.As[int64](value)
+	case automerge.KindUint64:
+		return automerge.As[uint64](value)
+	case automerge.KindFloat64:
+		return automerge.As[float64](value)
+	case automerge.KindNull, automerge.KindVoid:
+		return nil, nil
+	default:
+		return value, nil
+	}
 }

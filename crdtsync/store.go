@@ -2,6 +2,9 @@ package crdtsync
 
 import (
 	"context"
+	"database/sql"
+	"errors"
+	"fmt"
 
 	"theneon.group/umoja/crdt"
 	"theneon.group/umoja/storage"
@@ -11,45 +14,47 @@ type Store struct {
 	local *storage.LocalStore
 }
 
+func (store *Store) List(ctx context.Context) ([]*crdt.ResidentDoc, error) {
+	records, err := store.local.List(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	documents := make([]*crdt.ResidentDoc, 0, len(records))
+	for _, record := range records {
+		document, err := crdt.LoadResidentDoc(record.Payload)
+		if err != nil {
+			return nil, fmt.Errorf("record %s: %w", record.ID, err)
+		}
+		documents = append(documents, document)
+	}
+	return documents, nil
+}
+
 func New(local *storage.LocalStore) *Store { return &Store{local: local} }
 
-func (s *Store) Get(ctx context.Context, id string) (storage.Record, error) {
-	return s.local.Get(ctx, id)
+func (store *Store) Get(ctx context.Context, id string) (storage.Record, error) {
+	return store.local.Get(ctx, id)
 }
 
-func (s *Store) Merge(ctx context.Context, id string, incoming []byte) (storage.Record, error) {
-	existing, err := s.local.Get(ctx, id)
-	if err != nil {
-		// No prior document — store the incoming one as-is.
-		rec := storage.Record{ID: id, Payload: incoming}
-		return rec, s.local.Save(ctx, &rec)
-	}
-
-	doc, err := crdt.LoadResidentDoc(existing.Payload)
-	if err != nil {
-		return storage.Record{}, err
-	}
-	if err := doc.Merge(incoming); err != nil {
-		return storage.Record{}, err
-	}
-
-	rec := storage.Record{ID: id, Payload: doc.Bytes()}
-	return rec, s.local.Save(ctx, &rec)
-}
-
-type CRDTStore struct {
-	local *storage.LocalStore
-}
-
-func (store *CRDTStore) SaveDocument(ctx context.Context, id string, payload []byte) error {
-	// Load any existing central doc, merge, save
+func (store *Store) Merge(ctx context.Context, id string, incoming []byte) (storage.Record, error) {
 	existing, err := store.local.Get(ctx, id)
-	if err == nil {
-		doc, _ := crdt.LoadResidentDoc(existing.Payload)
-		if err := doc.Merge(payload); err != nil {
-			return err
-		}
-		payload = doc.Bytes()
+	if errors.Is(err, sql.ErrNoRows) {
+		record := storage.Record{ID: id, Payload: incoming}
+		return record, store.local.Save(ctx, &record)
 	}
-	return store.local.Save(ctx, &storage.Record{ID: id, Payload: payload})
+	if err != nil {
+		return storage.Record{}, err
+	}
+
+	document, err := crdt.LoadResidentDoc(existing.Payload)
+	if err != nil {
+		return storage.Record{}, err
+	}
+	if err := document.Merge(incoming); err != nil {
+		return storage.Record{}, err
+	}
+
+	record := storage.Record{ID: id, Payload: document.Bytes()}
+	return record, store.local.Save(ctx, &record)
 }
