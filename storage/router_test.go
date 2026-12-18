@@ -3,6 +3,7 @@ package storage
 import (
 	"context"
 	"errors"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -12,12 +13,12 @@ type fakeStore struct {
 	err   error
 }
 
+type fakeQueue struct{ enqueued []Record }
+
 func (s *fakeStore) Save(ctx context.Context, r *Record) error {
 	s.saves++
 	return s.err
 }
-
-type fakeQueue struct{ enqueued []Record }
 
 func (q *fakeQueue) Enqueue(r Record) {
 	q.enqueued = append(q.enqueued, r)
@@ -93,5 +94,61 @@ func TestRouterSavePolicy(t *testing.T) {
 				t.Errorf("queued = %v, want %v", got, tt.wantQueued)
 			}
 		})
+	}
+}
+
+func TestCircuitBreaker(t *testing.T) {
+	var healthCalls atomic.Int32
+
+	local := &fakeStore{}
+	remote := &fakeStore{err: errors.New("down")}
+	queue := &fakeQueue{}
+
+	router := NewRouter(local, remote, queue,
+		Policy{FailureThreshold: 3, CooldownPeriod: 50 * time.Millisecond},
+		func(context.Context) (bool, error) {
+			healthCalls.Add(1)
+			return false, nil // unhealthy
+		},
+	)
+
+	// 3 saves: each probes health once, records a failure, enqueues
+	for i := 0; i < 3; i++ {
+		router.Save(context.Background(), Record{ID: "x"}, Meta{})
+	}
+	if got := healthCalls.Load(); got != 3 {
+		t.Fatalf("health calls = %d, want 3", got)
+	}
+	if router.failures != 3 {
+		t.Fatalf("failures = %d, want 3", router.failures)
+	}
+
+	// 4th save: circuit is open - health check MUST NOT run
+	router.Save(context.Background(), Record{ID: "x"}, Meta{})
+	if got := healthCalls.Load(); got != 3 {
+		t.Errorf("health calls = %d after circuit opened, want still 3", got)
+	}
+
+	// Wait past cooldown, then probe should run again
+	time.Sleep(60 * time.Millisecond)
+	router.Save(context.Background(), Record{ID: "x"}, Meta{})
+	if got := healthCalls.Load(); got != 4 {
+		t.Errorf("health calls = %d after cooldown, want 4", got)
+	}
+
+	// Health remote succeeds and resets the breaker
+	remote.err = nil
+	router.healthCheck = func(context.Context) (bool, error) { return true, nil }
+	router.Save(context.Background(), Record{ID: "x"}, Meta{})
+	if got := healthCalls.Load(); got != 4 {
+		t.Errorf("health calls = %d after cooldown, want 4", got)
+	}
+
+	// Healthy remote succeeds and resets the breaker
+	remote.err = nil
+	router.healthCheck = func(context.Context) (bool, error) { return true, nil }
+	router.Save(context.Background(), Record{ID: "x"}, Meta{})
+	if router.failures != 0 {
+		t.Errorf("failures = %d after success, want 0", router.failures)
 	}
 }
