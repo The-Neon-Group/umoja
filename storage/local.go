@@ -3,6 +3,7 @@ package storage
 import (
 	"context"
 	"database/sql"
+	"time"
 
 	_ "github.com/mattn/go-sqlite3"
 )
@@ -39,6 +40,12 @@ func (store *LocalStore) List(ctx context.Context) ([]Record, error) {
 		records = append(records, r)
 	}
 	return records, rows.Err()
+}
+
+func (store *LocalStore) MarkSynced(ctx context.Context, id string) error {
+	_, err := store.db.ExecContext(ctx,
+		`UPDATE records SET synced_at = ? WHERE id = ?`, time.Now(), id)
+	return err
 }
 
 func NewLocalStore(dbPath string) (*LocalStore, error) {

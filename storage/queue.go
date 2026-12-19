@@ -40,7 +40,7 @@ func (queue *SyncQueue) Run(ctx context.Context) {
 		case <-queue.wake:
 		}
 
-		queue.flush(ctx)
+		_ = queue.Flush(ctx)
 	}
 }
 
@@ -48,26 +48,34 @@ func NewSyncQueue(local *LocalStore, remote Store) *SyncQueue {
 	return &SyncQueue{local: local, remote: remote, wake: make(chan struct{}, 1)}
 }
 
-func (queue *SyncQueue) flush(ctx context.Context) {
+func (queue *SyncQueue) Flush(ctx context.Context) error {
 	rows, err := queue.local.db.QueryContext(ctx,
 		`SELECT id, payload FROM records WHERE synced_at IS NULL LIMIT 100`)
 	if err != nil {
-		return
+		return err
 	}
 	defer rows.Close()
 
+	var firstErr error
 	for rows.Next() {
 		var record Record
 		if err := rows.Scan(&record.ID, &record.Payload); err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
 			continue
 		}
 		if err := queue.remote.Save(ctx, &record); err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
 			continue
 		}
 		queue.local.db.ExecContext(ctx,
 			`UPDATE records SET synced_at = ? WHERE id = ?`, time.Now(), record.ID)
 	}
-	if err := rows.Err(); err != nil {
-		return
+	if err := rows.Err(); err != nil && firstErr == nil {
+		firstErr = err
 	}
+	return firstErr
 }

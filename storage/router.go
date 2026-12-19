@@ -68,7 +68,14 @@ func (router *Router) Save(ctx context.Context, record Record, meta Meta) error 
 		return nil
 	}
 	router.resetFailures()
+	if marker, ok := router.local.(syncedMarker); ok {
+		_ = marker.MarkSynced(ctx, record.ID)
+	}
 	return nil
+}
+
+type syncedMarker interface {
+	MarkSynced(ctx context.Context, id string) error
 }
 
 func (router *Router) remoteAllowed(ctx context.Context, meta Meta) bool {

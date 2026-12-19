@@ -99,20 +99,21 @@ func TestRouterSavePolicy(t *testing.T) {
 
 func TestCircuitBreaker(t *testing.T) {
 	var healthCalls atomic.Int32
+	var healthy atomic.Bool // false: remote is unhealthy
 
 	local := &fakeStore{}
-	remote := &fakeStore{err: errors.New("down")}
+	remote := &fakeStore{}
 	queue := &fakeQueue{}
 
 	router := NewRouter(local, remote, queue,
 		Policy{FailureThreshold: 3, CooldownPeriod: 50 * time.Millisecond},
 		func(context.Context) (bool, error) {
 			healthCalls.Add(1)
-			return false, nil // unhealthy
+			return healthy.Load(), nil // unhealthy
 		},
 	)
 
-	// 3 saves: each probes health once, records a failure, enqueues
+	// Phase 1:  three unhealthy saves -> three failures, three health probes
 	for i := 0; i < 3; i++ {
 		router.Save(context.Background(), Record{ID: "x"}, Meta{})
 	}
@@ -123,31 +124,21 @@ func TestCircuitBreaker(t *testing.T) {
 		t.Fatalf("failures = %d, want 3", router.failures)
 	}
 
-	// 4th save: circuit is open - health check MUST NOT run
+	// Phase 2: circuit is open - health check MUST NOT run
 	router.Save(context.Background(), Record{ID: "x"}, Meta{})
 	if got := healthCalls.Load(); got != 3 {
 		t.Errorf("health calls = %d after circuit opened, want still 3", got)
 	}
 
-	// Wait past cooldown, then probe should run again
+	// Phase 3: cooldown elapses, remote becomes healthy
+	// The probe runs again, the save succeeds, and the breaker resets
 	time.Sleep(60 * time.Millisecond)
+	healthy.Store(true)
+
 	router.Save(context.Background(), Record{ID: "x"}, Meta{})
 	if got := healthCalls.Load(); got != 4 {
 		t.Errorf("health calls = %d after cooldown, want 4", got)
 	}
-
-	// Health remote succeeds and resets the breaker
-	remote.err = nil
-	router.healthCheck = func(context.Context) (bool, error) { return true, nil }
-	router.Save(context.Background(), Record{ID: "x"}, Meta{})
-	if got := healthCalls.Load(); got != 4 {
-		t.Errorf("health calls = %d after cooldown, want 4", got)
-	}
-
-	// Healthy remote succeeds and resets the breaker
-	remote.err = nil
-	router.healthCheck = func(context.Context) (bool, error) { return true, nil }
-	router.Save(context.Background(), Record{ID: "x"}, Meta{})
 	if router.failures != 0 {
 		t.Errorf("failures = %d after success, want 0", router.failures)
 	}
