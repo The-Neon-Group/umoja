@@ -1,24 +1,178 @@
 # Civic Compliance Proof of Concept
+
 Architectural proof and foundation for a CRDT-based synchronizing personal data system with a central authoritative merge point that remains in compliance with local municipal rules.
 
+
 ## Features
+
 - API built using Go Language
 - Conflict-free Replicated Data Type foundation for synchronizing data with a central authority
-- Local-first model encrypts sensitive fields before sending them to a central authority
+- Local-first model paired with whole-document encryption on a central database at rest; server decrypts documents in order to merge
+- Retry queue prevents failures when central database is unreachable
+- JSON views and binary sync endpoints share one central store
+- Central payloads are encrypted at rest with `UMOJA_KEY`
+
 
 ## Documentation
+
 ### How to Start the Server
+
 Run the following from the terminal in the root directory:
 `go run ./web` 
 
 ### Endpoints
-> GET    /residents              --> `main.listResidentsJSON`
 
-> GET    /residents/:id          --> `main.getResidentJSON`
+<details>
+  <summary>GET    /residents</summary>
+  
+  ```
+  listResidentsJSON
+  └─▶ crdtsync.Store.List
+        ├─▶ LocalStore.List
+        ├─▶ decrypt each payload
+        └─▶ crdt.LoadResidentDoc
+  └─▶ docToResident
+        └─▶ dto.Resident JSON
+  ```
+</details> 
+<details>
+  <summary>GET    /residents/:id </summary>
 
-> POST   /sync/resident/:id        --> `main.pushHandler`
+  ```
+  getResidentJSON
+  └─▶ Store.Get
+        └─▶ decrypt
+  └─▶ crdt.LoadResidentDoc
+  └─▶ AsMap
+  └─▶ JSON
+  ```
+</details>
+<details>
+  <summary>POST   /sync/resident/:id</summary>
 
-> GET    /sync/resident/:id        --> `main.pullHandler`
+  ```
+  pushHandler
+  └─▶ crdtsync.Store.Merge(ctx, id, incomingPlaintext)
+
+  Store.Merge:
+    1. local.Get(id)
+       ├─ sql.ErrNoRows:
+       │    saveMerged(id, incomingPlaintext)
+       └─ other error: return error
+    2. if cipher != nil:
+          existingPlain = cipher.Open(existing.Payload)
+    3. doc = crdt.LoadResidentDoc(existingPlain)
+    4. doc.Merge(incomingPlaintext)
+    5. saveMerged(id, doc.Bytes())
+  
+  saveMerged:
+    if cipher != nil:
+        stored = cipher.Seal(plaintext)
+    else:
+        stored = plaintext
+  
+    local.Save(Record{ID: id, Payload: stored})
+  
+    return Record{ID: id, Payload: plaintext}
+  ```
+</details>
+<details>
+  <summary>GET    /sync/resident/:id</summary>
+
+  ```
+  pullHandler
+    └─▶ crdtsync.Store.Get
+          └─▶ storage.LocalStore.Get
+                └─▶ decrypt if cipher != nil
+                      └─▶ return plaintext Automerge bytes
+  ```
+</details>
+
+### Current Runtime Architecture
+
+```
+┌──────────────────────────────┐
+│        cmd/shard             │
+│  local shard/device binary   │
+│                              │
+│  crdt.ResidentDoc            │
+│      ↓                       │
+│  storage.Router.Save         │
+│      ├─▶ LocalStore          │  shard.db, plaintext Automerge payloads
+│      ├─▶ RemoteStore.Save    │  POST /sync/resident/:id
+│      └─▶ SyncQueue.Enqueue   │  on remote failure, synced_at = NULL
+│                              │
+│  RemoteStore.OnMerged        │
+│      └─▶ LocalStore.Save     │  writes merged response back to shard
+└──────────────┬───────────────┘
+               │ HTTP POST / GET
+               │ application/octet-stream
+               ▼
+┌──────────────────────────────┐
+│            web               │
+│   central merge/API server   │
+│                              │
+│  web/main.go                 │
+│      ├─ storage.LocalStore   │  central.db
+│      ├─ crypto.Cipher        │  optional UMOJA_KEY
+│      └─ crdtsync.Store       │
+│                              │
+│  web/router.go               │
+│      ├─ POST /sync/resident/:id
+│      ├─ GET  /sync/resident/:id
+│      ├─ GET  /residents
+│      └─ GET  /residents/:id  │
+└──────────────┬───────────────┘
+               │
+               ▼
+┌──────────────────────────────┐
+│ central.db / SQLite          │
+│ records.payload:             │
+│   ciphertext if UMOJA_KEY    │
+│   plaintext otherwise        │
+└──────────────────────────────┘
+```
+
+### Current File Structure
+
+```
+umoja/
+├── go.mod                          module theneon.group/umoja
+├── go.sum
+├── README.md
+│
+├── cmd/
+│   └── shard/
+│       └── main.go                 local shard/device binary
+│
+├── crdt/
+│   └── resident.go                 Automerge ResidentDoc wrapper
+│
+├── storage/
+│   ├── record.go                   Record, Store interface
+│   ├── local.go                    SQLite LocalStore
+│   ├── remote.go                   RemoteStore + OnMerged callback
+│   ├── router.go                   Router, Meta, Policy, circuit breaker
+│   ├── queue.go                    SyncQueue, Enqueuer
+│   ├── router_test.go              unit tests for Router policy
+│   └── integration_test.go         offline/reconnect + convergence tests
+│
+├── internal/
+│   └── crypto/
+│       └── crypto.go               AES-256-GCM Cipher
+│
+├── crdtsync/
+│   ├── store.go                    central CRDT store + encryption boundary
+│   └── store_test.go               encryption/merge tests
+│
+└── web/
+    ├── main.go                     central server wiring
+    ├── router.go                   routes + push/pull handlers
+    ├── handlers.go                 JSON handlers
+    ├── router_test.go              HTTP-level CRDT tests
+    └── dto/
+        └── resident.go             JSON Resident DTO
+```
 
 ## Umoja (Unity)
 
