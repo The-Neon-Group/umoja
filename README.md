@@ -39,3 +39,7 @@ Run the following from the terminal in the root directory:
 **Property** a parcel of land that is zoned for a use and possibly occupied in a community.
 
 **Stakeholder** a person, property, or company with an interest or concern in the success of a community.
+
+
+## Encryption Key
+> **UMOJA_KEY**: `cf8524445a7444dcaf98555592c1fb32dc500941f803e6c827649134dbfd13fe`
