@@ -1,0 +1,11 @@
+{
+    "expo": {
+        "name": "Umoja",
+        "slug": "umoja",
+        "scheme": "umoja",
+        "plugins": ["expo-router", "expo-secure-store"],
+        "web": {
+            "bundler": "metro"
+        }
+    }
+}

@@ -1,10 +1,13 @@
 package main
 
 import (
+	"context"
 	"log"
 	"os"
+	"time"
 
 	"theneon.group/umoja/crdtsync"
+	"theneon.group/umoja/internal/auth"
 	"theneon.group/umoja/internal/crypto"
 	"theneon.group/umoja/storage"
 )
@@ -28,6 +31,34 @@ func main() {
 		store = crdtsync.New(local)
 	}
 
-	router := newRouter(store)
+	authStore, err := auth.NewSQLiteStore("./auth.db")
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer authStore.Close()
+
+	secret := os.Getenv("JWT_SECRET")
+	if len(secret) < 32 {
+		log.Fatal("JWT_SECRET must be set to at least 32 bytes")
+	}
+
+	tokens, err := auth.NewTokenManager(secret, 15*time.Minute, 7*24*time.Hour)
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	service := auth.NewService(authStore, tokens)
+
+	if email := os.Getenv("ADMIN_EMAIL"); email != "" {
+		if err := authStore.BootstrapAdmin(
+			context.Background(),
+			email,
+			os.Getenv("ADMIN_PASSWORD"),
+		); err != nil {
+			log.Fatalf("bootstrap admin: %v", err)
+		}
+	}
+
+	router := newRouter(store, service)
 	router.Run("localhost:8080")
 }

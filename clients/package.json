@@ -1,0 +1,9 @@
+{
+    "name": "@umoja/clients",
+    "private": true,
+    "workspaces": [
+        "shared",
+        "admin",
+        "resident"
+    ]
+}

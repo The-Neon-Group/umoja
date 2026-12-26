@@ -1,0 +1,25 @@
+{
+    "name": "@umoja/resident",
+    "private": true,
+    "main": "expo-router/entry",
+    "scripts": {
+        "start": "expo start",
+        "android": "expo start --android",
+        "ios": "expo start --ios",
+        "web": "expo start --web"
+    },
+    "dependencies": {
+        "@automerge/automerge": "^3.6.0",
+        "@umoja/shared": "file:../shared",
+        "expo": "~58.1.5",
+        "expo-router": "~58.1.2",
+        "expo-secure-store": "~58.0.4",
+        "expo-sqlite": "~58.0.20",
+        "react": "19.3.1",
+        "react-native": "0.89.1"
+    },
+    "devDependencies": {
+        "@types/react": "^19.3.4",
+        "typescript": "^7.1.2"
+    }
+}

@@ -4,18 +4,166 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
 
 	"theneon.group/umoja/crdt"
 	"theneon.group/umoja/crdtsync"
+	"theneon.group/umoja/internal/auth"
 	"theneon.group/umoja/storage"
 	"theneon.group/umoja/web/dto"
 )
+
+func init() {
+	gin.SetMode(gin.TestMode)
+}
+
+type testEnv struct {
+	router        *gin.Engine
+	store         *crdtsync.Store
+	authStore     *auth.Store
+	service       *auth.Service
+	adminToken    string
+	residentToken string
+	otherToken    string // second resident, for ownership tests
+	residentID    string
+	otherID       string
+	adminEmail    string
+	adminPassword string
+	residentEmail string
+	residentPass  string
+}
+
+func newTestEnv(t *testing.T) *testEnv {
+	t.Helper()
+
+	dir := t.TempDir()
+
+	local, err := storage.NewLocalStore(filepath.Join(dir, "central.db"))
+	if err != nil {
+		t.Fatalf("local store: %v", err)
+	}
+	t.Cleanup(func() { _ = local.Close() })
+	store := crdtsync.New(local)
+
+	authStore, err := auth.NewSQLiteStore(filepath.Join(dir, "auth.db"))
+	if err != nil {
+		t.Fatalf("auth store: %v", err)
+	}
+	t.Cleanup(func() { _ = authStore.Close() })
+
+	tokens, err := auth.NewTokenManager(
+		"0123456789abcdef0123456789abcdef-test-secret",
+		15*time.Minute,
+		time.Hour,
+	)
+	if err != nil {
+		t.Fatalf("token manager: %v", err)
+	}
+
+	service := auth.NewService(authStore, tokens)
+
+	ctx := context.Background()
+
+	admin, err := authStore.CreateAccount(
+		ctx, "admin@example.com", "admin-password-123", auth.RoleAdmin, "",
+	)
+	if err != nil {
+		t.Fatalf("create admin: %v", err)
+	}
+
+	residentID := "resident-1"
+	resident, err := authStore.CreateAccount(
+		ctx, "resident@example.com", "resident-password-123", auth.RoleResident, residentID,
+	)
+	if err != nil {
+		t.Fatalf("create resident: %v", err)
+	}
+
+	otherID := "resident-2"
+	other, err := authStore.CreateAccount(
+		ctx, "other@example.com", "other-password-123", auth.RoleResident, otherID,
+	)
+	if err != nil {
+		t.Fatalf("create other resident: %v", err)
+	}
+
+	issue := func(account auth.Account) string {
+		pair, err := tokens.Issue(account)
+		if err != nil {
+			t.Fatalf("issue token: %v", err)
+		}
+		return pair.AccessToken
+	}
+
+	return &testEnv{
+		router:        newRouter(store, service),
+		store:         store,
+		authStore:     authStore,
+		service:       service,
+		adminToken:    issue(admin),
+		residentToken: issue(resident),
+		otherToken:    issue(other),
+		residentID:    residentID,
+		otherID:       otherID,
+		adminEmail:    admin.Email,
+		adminPassword: "admin-password-123",
+		residentEmail: resident.Email,
+		residentPass:  "resident-password-123",
+	}
+}
+
+func doRequest(
+	t *testing.T,
+	router *gin.Engine,
+	method, path, token string,
+	body []byte,
+	contentType string,
+) *httptest.ResponseRecorder {
+	t.Helper()
+
+	var reader io.Reader
+	if body != nil {
+		reader = bytes.NewReader(body)
+	}
+
+	request := httptest.NewRequest(method, path, reader)
+	if token != "" {
+		request.Header.Set("Authorization", "Bearer "+token)
+	}
+	if contentType != "" {
+		request.Header.Set("Content-Type", contentType)
+	}
+
+	recorder := httptest.NewRecorder()
+	router.ServeHTTP(recorder, request)
+	return recorder
+}
+
+func doJSON(
+	t *testing.T,
+	router *gin.Engine,
+	method, path string,
+	body any,
+) *httptest.ResponseRecorder {
+	t.Helper()
+
+	var raw []byte
+	if body != nil {
+		var err error
+		raw, err = json.Marshal(body)
+		if err != nil {
+			t.Fatalf("marshal body: %v", err)
+		}
+	}
+	return doRequest(t, router, method, path, "", raw, "application/json")
+}
 
 func TestCRDTSyncResident(t *testing.T) {
 	gin.SetMode(gin.TestMode)
@@ -26,7 +174,9 @@ func TestCRDTSyncResident(t *testing.T) {
 	}
 	store := crdtsync.New(central)
 	defer central.Close()
-	router := newRouter(store)
+
+	env := newTestEnv(t)
+	router := env.router
 
 	// Seed the central DB with a document where registeredVoter=true.
 	seedDoc, err := crdt.NewResidentDoc("01", "Ricki Lake", "old address", true)
@@ -52,11 +202,7 @@ func TestCRDTSyncResident(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	req := httptest.NewRequest(http.MethodPost, "/sync/resident/01",
-		bytes.NewReader(localDoc.Bytes()))
-	req.Header.Set("Content-Type", "application/octet-stream")
-	rec := httptest.NewRecorder()
-	router.ServeHTTP(rec, req)
+	rec := doRequest(t, router, http.MethodPost, "/sync/resident/01", env.residentToken, localDoc.Bytes(), "application/octet-stream")
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("push status = %d, body = %s", rec.Code, rec.Body.String())
@@ -91,7 +237,9 @@ func TestCRDTMergeEmptyDB(t *testing.T) {
 	}
 	store := crdtsync.New(central)
 	defer central.Close()
-	router := newRouter(store)
+
+	env := newTestEnv(t)
+	router := env.router
 
 	// the shard pushes a document where the table is empty
 	doc, _ := crdt.NewResidentDoc("99", "Fresh Resident", "123 Main Street", false)
@@ -199,7 +347,9 @@ func TestListResidents(t *testing.T) {
 	}
 	store := crdtsync.New(central)
 	defer central.Close()
-	router := newRouter(store)
+
+	env := newTestEnv(t)
+	router := env.router
 
 	// Seed two docs in non-sorted order to prove ORDER BY works.
 	for _, args := range [][4]any{
@@ -216,9 +366,7 @@ func TestListResidents(t *testing.T) {
 		}
 	}
 
-	req := httptest.NewRequest(http.MethodGet, "/residents", nil)
-	rec := httptest.NewRecorder()
-	router.ServeHTTP(rec, req)
+	rec := doRequest(t, router, http.MethodGet, "/resident", env.residentToken, nil, "")
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
